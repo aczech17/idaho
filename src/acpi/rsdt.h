@@ -2,6 +2,7 @@
 #define ACPI_RSDT_H
 
 #include "../common.h"
+#include "../memory/memory.h"
 #include <stdbool.h>
 
 // Root/Extended system descriptor table
@@ -18,11 +19,12 @@ typedef struct
     u8 creator_id[4];
     u8 creator_revision[4];
 
+    u64 entries_count;
     bool is_extended;
     u8* entries;
 }RSDT;
 
 void setup_rsdt(RSDT* rsdt, u64 address);
-u64 get_rsdt_entry(RSDT* rsdt, u64 index);
+Phys_addr get_rsdt_entry(const RSDT* rsdt, u64 index);
 
 #endif // ACPI_RSDT_H

@@ -6,9 +6,9 @@
 #include "io/usb_controller.h"
 #include "io/usb_device_manager.h"
 #include "command_line.h"
+#include "acpi/fadt.h"
 #include "acpi/rsdp.h"
 #include "acpi/rsdt.h"
-#include "memory/arena_allocator.h"
 
 Page_table* global_page_table;
 static Idt_entry idt[256];
@@ -103,11 +103,12 @@ void kernel_main(const Kernel_mem_info* kernel_mem_info)
 	}
     vga_printf("USB controller set up.\n\n");
 
+
+
+
+
 	RSDP rsdp;
 	setup_rsdp(&rsdp);
-
-
-	vga_printf("%X %X %X\n", rsdp.revision, rsdp.rsdt_address, rsdp.xsdt_address);
 
 	u64 rsdt_address = 0;
 	if (rsdp.revision >= 2)
@@ -119,6 +120,25 @@ void kernel_main(const Kernel_mem_info* kernel_mem_info)
 
 	RSDT rsdt;
 	setup_rsdt(&rsdt, rsdt_address);
+
+	Phys_addr fadt_addr = 0;
+	for (u64 i = 0; i < rsdt.entries_count && fadt_addr == 0; ++i)
+	{
+		Phys_addr addr = get_rsdt_entry(&rsdt, i);
+		map_address(addr & ~0xFFF, rsdt_address & ~0xFFF, PTE_WRITABLE);
+
+		const char* fadt_signature = "FACP";
+		if (memcmp((void*)addr, fadt_signature, 4) == 0)
+			fadt_addr = addr;
+	}
+	if (fadt_addr == 0)
+		panic("Could not find FADT.");
+
+	FADT fadt;
+	setup_fadt(&fadt, fadt_addr);
+
+
+
 
 
 	USB_Device_Manager dvm;
@@ -136,6 +156,4 @@ void kernel_main(const Kernel_mem_info* kernel_mem_info)
 		u8 hid_code = get_keyboard_hid_code(&dvm);
 		process_cmd(&cmd, hid_code);
 	}
-
-    for (;;);
 }

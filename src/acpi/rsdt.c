@@ -35,6 +35,11 @@ void setup_rsdt(RSDT* rsdt, u64 address)
 
     rsdt->is_extended = is_extended;
 
+    if (is_extended)
+        rsdt->entries_count = (rsdt->length - 36) / 4;
+    else
+        rsdt->entries_count = (rsdt->length - 36) / 8;
+
     u8 calculated_checksum = 0;
     for (u32 i = 0; i < rsdt->length; ++i)
         calculated_checksum += addr[i];
@@ -48,7 +53,7 @@ void setup_rsdt(RSDT* rsdt, u64 address)
 /**
  Formally it always returns u64, but it might actually be u32.
 **/
-u64 get_rsdt_entry(RSDT* rsdt, u64 index)
+Phys_addr get_rsdt_entry(const RSDT* rsdt, u64 index)
 {
     if (rsdt->is_extended)
     {
