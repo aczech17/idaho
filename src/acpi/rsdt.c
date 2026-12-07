@@ -2,7 +2,7 @@
 
 void setup_rsdt(RSDT* rsdt, u64 address)
 {
-    memset((void*)rsdt, 0, sizeof(RSDT));
+    memset(rsdt, 0, sizeof(RSDT));
 
     setup_acpi_desc_header(&rsdt->acpi_desc_header, address);
 

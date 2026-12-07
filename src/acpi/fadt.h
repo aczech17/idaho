@@ -3,12 +3,12 @@
 
 #include "../common.h"
 #include "../memory/memory.h"
+#include "acpi_desc_header.h"
 #include <stdbool.h>
 
 typedef struct
 {
-    u32 length;
-    u8 checksum;
+    ACPI_desc_header acpi_desc_header;
 
     u32 dsdt;
     bool x_dsdt_available;
