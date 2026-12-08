@@ -6,6 +6,7 @@
 #include "io/usb_controller.h"
 #include "io/usb_device_manager.h"
 #include "command_line.h"
+#include "acpi/dsdt.h"
 #include "acpi/fadt.h"
 #include "acpi/rsdp.h"
 #include "acpi/rsdt.h"
@@ -138,7 +139,9 @@ void kernel_main(const Kernel_mem_info* kernel_mem_info)
 	setup_fadt(&fadt, fadt_addr);
 
 
-
+	Phys_addr dsdt_addr = fadt.x_dsdt_available ? fadt.x_dsdt : (Phys_addr)fadt.dsdt;
+	DSDT dsdt;
+	setup_dsdt(&dsdt, dsdt_addr);
 
 
 	USB_Device_Manager dvm;
