@@ -10,6 +10,7 @@
 #include "acpi/fadt.h"
 #include "acpi/rsdp.h"
 #include "acpi/rsdt.h"
+#include "acpi/aml/aml_parser.h"
 
 Page_table* global_page_table;
 static Idt_entry idt[256];
@@ -104,7 +105,11 @@ void kernel_main(const Kernel_mem_info* kernel_mem_info)
 	}
     vga_printf("USB controller set up.\n\n");
 
-
+	USB_Device_Manager dvm;
+	if (setup_usb_device_manager(&dvm, &usb_controller))
+		vga_printf("%ZKeyboard configuration done.\n%z", 0x0A);
+	else
+		panic("Keyboard configuration failed.");
 
 
 
@@ -144,11 +149,11 @@ void kernel_main(const Kernel_mem_info* kernel_mem_info)
 	setup_dsdt(&dsdt, dsdt_addr);
 
 
-	USB_Device_Manager dvm;
-	if (setup_usb_device_manager(&dvm, &usb_controller))
-		vga_printf("%ZKeyboard configuration done.\n%z", 0x0A);
-	else
-		panic("Keyboard configuration failed.");
+	AML_Parser aml_parser;
+	u8* aml_block_start = dsdt.aml_block;
+	u64 aml_block_size = dsdt.acpi_desc_header.length - 36;
+	init_aml_parser(&aml_parser, aml_block_start, aml_block_size);
+
 
 	Command_line cmd = {0};
 	cmd.prompt = "%";

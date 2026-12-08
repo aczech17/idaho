@@ -12,6 +12,8 @@ void setup_dsdt(DSDT* dsdt, Phys_addr dsdt_addr)
 
 	setup_acpi_desc_header(&dsdt->acpi_desc_header, dsdt_addr);
 	u32 length = dsdt->acpi_desc_header.length;
+	if (length < 36)
+		panic("DSDT length too small.");
 
 	u8* signature = dsdt->acpi_desc_header.signature;
 	if (memcmp(signature, "DSDT", 4) != 0)
