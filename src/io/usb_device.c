@@ -155,6 +155,7 @@ static void setup_input_context(USB_Device* device)
 
 	u32* input_endpoint0_context = (u32*)(device->input_context_virt_addr) +
 									(device->usb_controller->context_size_64 ? 32 : 16);
+
 	switch (device->port_speed)
 	{
 		case 1:
@@ -408,6 +409,64 @@ static bool allocate_interfaces(USB_Device* device)
 	return true;
 }
 
+static bool evaluate_ep0_context(USB_Device* device, u16 max_packet_size)
+{
+    u32 context_size_in_dwords = device->usb_controller->context_size_64 ? 16 : 8;
+
+    // Output Device Context: Slot Context, then EP0 Context.
+    u32* output_ep0_context = (u32*)device->device_context_virt_addr + context_size_in_dwords;
+
+    // Input Context: Input Control Context, Slot Context, then EP0 Context.
+    u32* input_context = (u32*)device->input_context_virt_addr;
+    u32* input_ep0_context = input_context + 2 * context_size_in_dwords;
+
+    // Copy the current EP0 context from the Output Device Context.
+    memcpy(input_ep0_context, output_ep0_context,context_size_in_dwords * sizeof(u32));
+
+    // Clear Endpoint State.
+    input_ep0_context[0] &= ~0x7U;
+
+    // Update Max Packet Size (DWORD 1, bits 31:16).
+    input_ep0_context[1] = ((u32)max_packet_size << 16) | (input_ep0_context[1] & 0xFFFFU);
+
+    // Input Control Context.
+    input_context[0] = 0;          // Drop Context Flags
+    input_context[1] = 1U << 1;    // Evaluate EP0 Context
+
+    // Evaluate Context Command.
+    u32 command_trb[4] = {0};
+
+    command_trb[0] = (u32)device->input_context_phys_addr;
+    command_trb[1] = (u32)(device->input_context_phys_addr >> 32);
+    command_trb[3] =
+        (13U << 10) |	// Evaluate context command
+        ((u32)device->slot_id << 24);
+
+    write_command_trb(device->usb_controller, command_trb);
+    doorbell_command_ring(device->usb_controller);
+
+    // Wait for Command Completion Event.
+    u32 event[4];
+
+    u8 completion_code;
+    u8 slot_id;
+    u8 event_type;
+
+    while (1)
+    {
+        while (!read_event_trb(device->usb_controller, event)) {}
+
+        update_event_ring_dequeue_pointer(device->usb_controller);
+
+        decode_event_trb(event, &completion_code, &slot_id, &event_type,NULL);
+
+        if (event_type != COMMAND_COMPLETION_EVENT || slot_id != device->slot_id)
+            continue;
+
+        return completion_code == 1;
+    }
+}
+
 bool setup_usb_device(USB_Device* device, USB_Controller* usb_controller, u8 port_id)
 {
 	device->usb_controller = usb_controller;
@@ -430,7 +489,23 @@ bool setup_usb_device(USB_Device* device, USB_Controller* usb_controller, u8 por
 	if (!allocate_mem_for_descriptor(device))
 		return false;
 
-	if (!get_descriptor(device, DEVICE_DESCRIPTOR, 18)) // get device descriptor
+	// get device descriptor
+	if (!get_descriptor(device, DEVICE_DESCRIPTOR, 8))
+		return false;
+
+	u8 b_max_packet_size_0 = ((u8*)device->received_descriptor_virt_addr)[7];
+
+	// Update EP0 context if the maximum packet size has changed.
+	if (b_max_packet_size_0 != device->ep0_max_packet_size)
+	{
+		if (!evaluate_ep0_context(device, b_max_packet_size_0))
+			return false;
+
+		device->ep0_max_packet_size = b_max_packet_size_0;
+	}
+
+	// Now retrieve the complete descriptor.
+	if (!get_descriptor(device, DEVICE_DESCRIPTOR, 18))
 		return false;
 
 	if (!parse_device_descriptor(device))
@@ -543,54 +618,6 @@ static bool send_to_ep0_and_acknowledge(USB_Device* device, u32** trbs, u8 trbs_
 		return true;
 	}
 }
-
-// bool set_input_context(USB_Device* device, USB_Interface_Endpoint* ep, Input_context* ctxt)
-// {
-// 	u8 ep_number = ep->endpoint_address & 0x0F;
-// 	u8 direction = (ep->endpoint_address & 0x80) != 0;
-// 	u8 dci = 2 * ep_number + direction;
-//
-//
-// 	ctxt->input_control_context[0] = 0; // drop context flags
-// 	ctxt->input_control_context[1] = 1 | (1 << dci); // add context flags
-//
-// 	// copy slot context
-// 	u8* device_slot_ctxt_address = (u8*)device->device_context_virt_addr;
-// 	u8* dest = (u8*)ctxt->slot_context;
-// 	memcpy(dest, device_slot_ctxt_address, 32);
-//
-// 	u8 current_context_entries = (ctxt->slot_context[0] >> 27) & 0x1F;
-// 	if (dci > current_context_entries)
-// 	{
-// 		ctxt->slot_context[0] &= ~(0x1F << 27);
-// 		ctxt->slot_context[0] |= (u32)dci << 27;
-// 	}
-//
-//
-// 	u32* endpoint_context = ctxt->endpoint_contexts[dci - 1];
-//
-// 	endpoint_context[0] =
-// 		(3 << 1) |                         // CErr = 3
-// 		(7 << 3) |                         // Endpoint Type = Interrupt IN
-// 		((u32)ep->interval << 16);          // Interval
-//
-// 	endpoint_context[1] =
-// 		((u32)ep->max_packet_size << 16);  // Max Packet Size
-//
-// 	u64 dequeue_pointer = ep->transfer_ring_phys_addr
-// 		| (ep->transfer_ring_cycle_state ? 1ULL : 0ULL);
-//
-// 	endpoint_context[2] = (u32)dequeue_pointer;
-// 	endpoint_context[3] = (u32)(dequeue_pointer >> 32);
-//
-// 	endpoint_context[4] = 0; // Average TRB Length and Max ESIT Payload
-// 	endpoint_context[5] = 0;
-// 	endpoint_context[6] = 0;
-// 	endpoint_context[7] = 0;
-//
-//
-//
-// }
 
 bool setup_device_input_context(USB_Device* device, USB_Interface_Endpoint* ep, Input_context* ctxt)
 {
@@ -763,7 +790,7 @@ bool set_device_configuration(USB_Device* device)
 	setup_trb[0] = ((u32)(SET_CONFIG << 8)) | ((u32)device->config_value << 16);
 	setup_trb[2] = 8;			// Transfer length = 8
 	setup_trb[3] = (1U << 6)	// IDT = 1
-	             | (1U << 4)	// chain = 1
+	             // | (1U << 4)	// chain = 1
 				 | (2U << 10);	// TRB type = 2 (setup stage)
 
 
@@ -790,7 +817,7 @@ bool set_protocol(USB_Device* device, u8 interface_number)
 	setup_trb[1] = interface_number;	// wIndex = interface number
 	setup_trb[2] = 8;					// Transfer length = 8
 	setup_trb[3] = (1U << 6)			// IDT = 1
-				 | (1U << 4)			// Chain = 1
+				 // | (1U << 4)			// Chain = 1
 				 | (2U << 10);			// TRB type = 2 (Setup Stage)
 
 	u32 status_trb[4] = {0};
