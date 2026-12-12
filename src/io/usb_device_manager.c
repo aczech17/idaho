@@ -13,8 +13,6 @@ typedef enum
 
 static i16 find_keyboard_interface_number(USB_Device* device)
 {
-	// USB_Interface* interface = NULL;
-
 	const u8 HID_CLASS = 0x03;
 	const u8 BOOT_INTERFACE_SUBCLASS = 0x01;
 	const u8 KEYBOARD_PROTOCOL = 0x01;

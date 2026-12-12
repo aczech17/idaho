@@ -3,35 +3,6 @@
 #include "../memory/arena_allocator.h"
 #include "../memory/page_table.h"
 
-
-
-// static bool detect_usb_device_connected(USB_Controller* xhci, u32 event[4], u8* port_id)
-// {
-// 	const u32 PORT_STATUS_CHANGED = 34;
-//
-// 	u32 event_type = (event[3] >> 10) & 0x3F;
-// 	if (event_type != PORT_STATUS_CHANGED)
-// 		return false;
-//
-// 	u8 _port_id = (event[0] >> 24) & 0xFF;
-// 	if (_port_id == 0 || _port_id > xhci->max_ports)
-// 		return false;
-//
-// 	u32 portsc_index = 256 + (_port_id - 1) * 4;
-// 	u32 portsc = xhci->op_regs[portsc_index];
-//
-// 	bool connected = (portsc & 1U) != 0;
-// 	bool connection_changed = (portsc & (1 << 17U)) != 0;
-//
-// 	if (connection_changed && connected)
-// 	{
-// 		*port_id = _port_id;
-// 		return true;
-// 	}
-//
-// 	return false;
-// }
-
 static bool reset_port(USB_Controller* usb_controller, u8 port_id)
 {
 	u32 portsc_index = 256 + (port_id - 1) * 4;
@@ -134,6 +105,9 @@ static void setup_ep0_transfer_ring(USB_Device* device)
 {
 	Virt_addr ep0_virt_addr = arena_allocate_pages(&xhci_driver_page_allocator, 1);
 	Phys_addr ep0_phys_addr = allocate_general_frame();
+	if (ep0_phys_addr == INVALID_ADDR)
+		panic("Bad phys addr of EP0.");
+
 	map_address(ep0_virt_addr, ep0_phys_addr, PTE_WRITABLE);
 
 	memset((void*)ep0_virt_addr, 0, FRAME_SIZE);
@@ -306,7 +280,7 @@ static void write_ep0_trb(USB_Device* device, const u32 trb[4])
 	}
 }
 
-static void get_descriptor(USB_Device* device, u8 descriptor_type, u32 descriptor_size)
+static bool get_descriptor(USB_Device* device, u8 descriptor_type, u32 descriptor_size)
 {
 	u32 setup_trb[4] = {0};
 
@@ -360,10 +334,12 @@ static void get_descriptor(USB_Device* device, u8 descriptor_type, u32 descripto
 
 		u8 completion_code = (received_trb[2] >> 24) & 0xFF;
 		if (completion_code != 1)
-			panic("USB device get descriptor failed.");
+			return false;
 
 		break;
 	}
+
+	return true;
 }
 
 static bool parse_device_descriptor(USB_Device* device)
@@ -454,7 +430,9 @@ bool setup_usb_device(USB_Device* device, USB_Controller* usb_controller, u8 por
 	if (!allocate_mem_for_descriptor(device))
 		return false;
 
-	get_descriptor(device, DEVICE_DESCRIPTOR, 18); // get device descriptor
+	if (!get_descriptor(device, DEVICE_DESCRIPTOR, 18)) // get device descriptor
+		return false;
+
 	if (!parse_device_descriptor(device))
 		panic("Invalid USB device descriptor.");
 
