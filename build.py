@@ -9,6 +9,7 @@ import time
 
 build_tools = ["nasm", "clang", "lld"]
 emulation_tools = ["qemu-system-x86_64"]
+vbox_tools = ["VBoxManage"]
 
 bootloader_sources = ['src/boot/stage1.asm', 'src/boot/stage2.asm']
 
@@ -36,6 +37,13 @@ stack_base = stack_limit + stack_size
 text_addr = stack_base
 
 os_image_path = "out/idaho.img"
+
+vbox_name = "idaho"
+vbox_basefolder = "out/vbox"
+vbox_machine_dir = os.path.join(vbox_basefolder, vbox_name)
+vbox_disk_path = os.path.join(vbox_machine_dir, f"{vbox_name}.vdi")
+vbox_staging_image_path = os.path.join(vbox_machine_dir, f"{vbox_name}.raw")
+vbox_minimum_disk_size = 1 << 30  # 1 GiB
 
 
 def print_green(message):
@@ -99,6 +107,8 @@ def parse_arguments():
         default="info registers"
     )
     debug_parser.add_argument("delay", nargs="?", type=int, default=2)
+
+    subparsers.add_parser("vbox")
 
     command_args = command_parser.parse_args(remaining)
     command_args.force_build = args.force_build
@@ -374,7 +384,222 @@ def qemu_debug(debug_command, delay):
     qemu.wait()
 
 
+
+def vbox_command(*arguments):
+    return subprocess.run(["VBoxManage", *map(str, arguments)], check=True)
+
+
+def get_vbox_vm_info():
+    result = subprocess.run(
+        ["VBoxManage", "showvminfo", vbox_name, "--machinereadable"],
+        capture_output=True,
+        text=True
+    )
+
+    if result.returncode != 0:
+        return None
+
+    return result.stdout
+
+
+def get_vbox_vm_state(vm_info):
+    for line in vm_info.splitlines():
+        if line.startswith("VMState="):
+            return line.split("=", 1)[1].strip().strip('"')
+
+    raise RuntimeError("Could not determine VirtualBox VM state.")
+
+
+def stop_vbox_vm(vm_state):
+    if vm_state in {"running", "paused", "stuck"}:
+        vbox_command("controlvm", vbox_name, "poweroff")
+    elif vm_state == "saved":
+        vbox_command("discardstate", vbox_name)
+    elif vm_state not in {"poweroff", "aborted"}:
+        raise RuntimeError(f"Unexpected VirtualBox VM state: {vm_state}")
+
+
+def create_vbox_vm():
+    os.makedirs(vbox_basefolder, exist_ok=True)
+
+    create_arguments = [
+        "createvm",
+        f"--name={vbox_name}",
+        f"--basefolder={os.path.abspath(vbox_basefolder)}",
+        "--ostype=Other_64",
+        "--register"
+    ]
+
+    version_result = subprocess.run(
+        ["VBoxManage", "--version"],
+        capture_output=True,
+        text=True,
+        check=True
+    )
+
+    version = version_result.stdout.strip().split("r")[0]
+    major_minor = tuple(int(part) for part in version.split(".")[:2])
+
+    if major_minor >= (7, 2):
+        create_arguments.append("--platform-architecture=x86")
+
+    subprocess.run(["VBoxManage", *create_arguments], check=True)
+
+    vbox_command(
+        "storagectl", vbox_name,
+        "--name=IDE",
+        "--add=ide",
+        "--controller=PIIX4"
+    )
+
+
+def prepare_vbox_vm():
+    vm_info = get_vbox_vm_info()
+
+    if vm_info is None:
+        settings_path = os.path.join(vbox_machine_dir, f"{vbox_name}.vbox")
+        if os.path.exists(settings_path):
+            raise RuntimeError(
+                f"VirtualBox machine files exist but '{vbox_name}' is not registered. "
+                f"Register or remove '{vbox_machine_dir}' first."
+            )
+
+        create_vbox_vm()
+        return
+
+    stop_vbox_vm(get_vbox_vm_state(vm_info))
+
+    # Detach the previous disk before replacing its VDI file.
+    vbox_command(
+        "storageattach", vbox_name,
+        "--storagectl=IDE",
+        "--port=0",
+        "--device=0",
+        "--type=hdd",
+        "--medium=none"
+    )
+
+    if os.path.exists(vbox_disk_path):
+        medium_info = subprocess.run(
+            ["VBoxManage", "showmediuminfo", "disk", vbox_disk_path],
+            capture_output=True,
+            text=True
+        )
+
+        if medium_info.returncode == 0:
+            # This also removes the old VDI from VirtualBox's media registry.
+            vbox_command("closemedium", "disk", vbox_disk_path, "--delete")
+        else:
+            # The file exists but is not registered as a VirtualBox medium.
+            os.remove(vbox_disk_path)
+
+
+def create_vbox_disk():
+    os.makedirs(vbox_machine_dir, exist_ok=True)
+
+    # Keep the build's RAW image unchanged. Pad a separate copy for VirtualBox.
+    shutil.copyfile(os_image_path, vbox_staging_image_path)
+
+    raw_size = os.path.getsize(vbox_staging_image_path)
+    disk_size = max(
+        vbox_minimum_disk_size,
+        ((raw_size + 511) // 512) * 512
+    )
+
+    with open(vbox_staging_image_path, "r+b") as image_file:
+        image_file.truncate(disk_size)
+
+    print(f"Converting {vbox_staging_image_path} to {vbox_disk_path}...")
+    try:
+        vbox_command(
+            "convertfromraw",
+            vbox_staging_image_path,
+            vbox_disk_path,
+            "--format=VDI"
+        )
+    finally:
+        if os.path.exists(vbox_staging_image_path):
+            os.remove(vbox_staging_image_path)
+
+
+def virtualbox_run():
+    prepare_vbox_vm()
+
+    vbox_command(
+        "modifyvm", vbox_name,
+        "--memory=4096",
+        "--cpus=2",
+        "--acpi=on",
+        "--ioapic=on",
+        "--firmware=bios",
+        "--boot1=disk",
+        "--boot2=none",
+        "--boot3=none",
+        "--boot4=none",
+        "--usb-xhci=on",
+        "--keyboard=usb"
+    )
+
+    create_vbox_disk()
+
+    vbox_command(
+        "storageattach", vbox_name,
+        "--storagectl=IDE",
+        "--port=0",
+        "--device=0",
+        "--type=hdd",
+        f"--medium={os.path.abspath(vbox_disk_path)}"
+    )
+
+    print(f"Starting VirtualBox VM '{vbox_name}' from {vbox_machine_dir}.")
+    vbox_command("startvm", vbox_name, "--type=gui")
+
+
+def unregister_vbox_vm():
+    if not shutil.which("VBoxManage"):
+        return True
+
+    vm_info = get_vbox_vm_info()
+    if vm_info is None:
+        return True
+
+    try:
+        stop_vbox_vm(get_vbox_vm_state(vm_info))
+
+        # Detach and unregister the VDI before deleting the out directory.
+        if os.path.exists(vbox_disk_path):
+            subprocess.run(
+                [
+                    "VBoxManage", "storageattach", vbox_name,
+                    "--storagectl=IDE", "--port=0", "--device=0",
+                    "--type=hdd", "--medium=none"
+                ],
+                check=False
+            )
+
+            medium_info = subprocess.run(
+                ["VBoxManage", "showmediuminfo", "disk", vbox_disk_path],
+                capture_output=True,
+                text=True
+            )
+
+            if medium_info.returncode == 0:
+                vbox_command("closemedium", "disk", vbox_disk_path, "--delete")
+            else:
+                os.remove(vbox_disk_path)
+
+        # Do not use --delete here; clean_all removes the whole out directory.
+        vbox_command("unregistervm", vbox_name)
+    except (subprocess.CalledProcessError, RuntimeError) as error:
+        print_red(f"Could not unregister VirtualBox VM '{vbox_name}': {error}")
+        return False
+
+    return True
+
 def clean_all():
+    if not unregister_vbox_vm():
+        return
+
     shutil.rmtree('out', ignore_errors=True)
 
 
@@ -404,6 +629,11 @@ def main():
         if not check_tools(emulation_tools):
             return
         qemu_debug(args.debug_command, args.delay)
+
+    elif args.command == "vbox":
+        if not check_tools(vbox_tools):
+            return
+        virtualbox_run()
 
 if __name__ == '__main__':
     main()
