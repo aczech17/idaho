@@ -95,6 +95,7 @@ def parse_arguments():
     subparsers = command_parser.add_subparsers(dest="command")
 
     subparsers.add_parser("clean")
+    subparsers.add_parser("nuke")
 
     run_parser = subparsers.add_parser("run")
     run_parser.add_argument("memory_size", nargs="?", type=parse_memory_size, default="4G")
@@ -596,6 +597,52 @@ def unregister_vbox_vm():
 
     return True
 
+def nuke():
+    result = subprocess.run(
+        ["VBoxManage", "list", "vms"],
+        capture_output=True,
+        text=True,
+        check=True
+    )
+
+    vm_uuids = []
+
+    for line in result.stdout.splitlines():
+        start = line.rfind("{")
+        end = line.find("}", start)
+
+        if start != -1 and end != -1:
+            vm_uuids.append(line[start + 1:end])
+
+    errors = []
+
+    for uuid in vm_uuids:
+        print_yellow(f"Removing VM {uuid}...")
+
+        # Force power off. Ignore errors if the VM is already stopped.
+        subprocess.run(
+            ["VBoxManage", "controlvm", uuid, "poweroff"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL
+        )
+
+        try:
+            subprocess.run(
+                ["VBoxManage", "unregistervm", uuid, "--delete"],
+                check=True
+            )
+        except subprocess.CalledProcessError as error:
+            errors.append(f"{uuid}: exit code {error.returncode}")
+
+    shutil.rmtree('out', ignore_errors=True)
+
+    print_green("All VirtualBox VMs and out directory removed.")
+
+    if errors:
+        raise RuntimeError(
+            "Some VirtualBox VMs could not be removed:\n" + "\n".join(errors)
+        )
+
 def clean_all():
     if not unregister_vbox_vm():
         return
@@ -608,6 +655,10 @@ def main():
 
     if args.command == "clean":
         clean_all()
+        return
+
+    if args.command == "nuke":
+        nuke()
         return
 
     build_request = args.force_build or build_is_needed()

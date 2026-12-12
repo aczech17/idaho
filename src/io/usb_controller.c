@@ -36,7 +36,12 @@ static USB_Controller find_usb_controller(void)
 static u64 get_mmio_xhci_size(const USB_Controller* controller)
 {
 	u32 bar0 = pci_read_config(controller->bus, controller->device, controller->function, 0x10);
-	u32 bar1 = pci_read_config(controller->bus, controller->device, controller->function, 0x14);
+
+	u32 bar1, bar1_mask;
+	bool is_64_bit = ((bar0 & 0x6) == 0x4);
+
+	if (is_64_bit)
+		bar1 = pci_read_config(controller->bus, controller->device, controller->function, 0x14);
 
 	u32 command_status = pci_read_config(controller->bus, controller->device, controller->function, 0x04);
 	u16 command = command_status & 0xFFFF;
@@ -46,21 +51,34 @@ static u64 get_mmio_xhci_size(const USB_Controller* controller)
 
 	// Write ones to BAR
 	pci_write_config_32_bit(controller->bus, controller->device, controller->function, 0x10, 0xFFFFFFFF);
-	pci_write_config_32_bit(controller->bus, controller->device, controller->function, 0x14, 0xFFFFFFFF);
+
+	if (is_64_bit)
+		pci_write_config_32_bit(controller->bus, controller->device, controller->function, 0x14, 0xFFFFFFFF);
 
 	u32 bar0_mask = pci_read_config(controller->bus, controller->device, controller->function, 0x10);
-	u32 bar1_mask = pci_read_config(controller->bus, controller->device, controller->function, 0x14);
+	if (is_64_bit)
+		bar1_mask = pci_read_config(controller->bus, controller->device, controller->function, 0x14);
 
 	// Restore original BAR
 	pci_write_config_32_bit(controller->bus, controller->device, controller->function, 0x10, bar0);
-	pci_write_config_32_bit(controller->bus, controller->device, controller->function, 0x14, bar1);
+
+	if (is_64_bit)
+		pci_write_config_32_bit(controller->bus, controller->device, controller->function, 0x14, bar1);
 
 	// Restore command register
 	pci_write_config_16_bit(controller->bus, controller->device, controller->function, 0x04, command);
 
-	u64 address_mask = (((u64)bar1_mask) << 32) | (bar0_mask & 0xFFFFFFF0U);
-	u64 size = ~address_mask + 1;
+	// Check if BAR is 32 bit or 64 bit.
+	if (is_64_bit)
+	{
+		u64 address_mask = (((u64)bar1_mask) << 32) | (bar0_mask & 0xFFFFFFF0U);
+		u64 size = ~address_mask + 1;
+		return size;
+	}
 
+	// 32 bit
+	u32 address_mask = bar0_mask & 0xFFFFFFF0U;
+	u64 size = (u64)(~address_mask + 1);
 	return size;
 }
 
@@ -78,12 +96,18 @@ static void enable_xhci_memory_space(const USB_Controller* controller)
 static u64 get_mmio_xhci_address(const USB_Controller* controller)
 {
 	u32 bar0 = pci_read_config(controller->bus, controller->device, controller->function, 0x10);
-	u32 bar1 = pci_read_config(controller->bus, controller->device, controller->function, 0x14);
-
 	u32 bar0_addr = bar0 & 0xFFFFFFF0;
 
-	u64 mmio_addr = ((u64)bar1 << 32) | (u64)bar0_addr;
-	return mmio_addr;
+	bool is_64_bit = ((bar0 & 0x6) == 0x4);
+
+	if (is_64_bit)
+	{
+		u32 bar1 = pci_read_config(controller->bus, controller->device, controller->function, 0x14);
+		u64 mmio_addr = ((u64)bar1 << 32) | (u64)bar0_addr;
+		return mmio_addr;
+	}
+
+	return bar0_addr;
 }
 
 static void setup_ports_states(USB_Controller* controller)
