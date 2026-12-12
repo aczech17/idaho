@@ -37,6 +37,8 @@ bool setup_usb_device_manager(USB_Device_Manager* manager, USB_Controller* contr
 
 	manager->controller = controller;
 
+	bool keyboard_found = false;
+
 	for (u8 port = 0; port < controller->max_ports; ++port)
 	{
 		if (controller->usb_port_states[port] != USB_PORT_CONNECTED)
@@ -56,10 +58,11 @@ bool setup_usb_device_manager(USB_Device_Manager* manager, USB_Controller* contr
 
 		manager->keyboard_device = device;
 		manager->keyboard_interface_index = keyboard_interface_number;
+		keyboard_found = true;
 
 		break;
 	}
-	if (manager->keyboard_interface_index < 0)
+	if (!keyboard_found)
 		return false;
 
 	USB_Interface* keyboard_interface = &manager->keyboard_device.interfaces[manager->keyboard_interface_index];
